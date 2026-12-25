@@ -1,0 +1,22 @@
+# generated projects and build output
+build_apps/
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+
+# secrets - never commit
+*.jks
+*.keystore
+key.properties
+.env
+*.p12
+*.mobileprovision
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.DS_Store

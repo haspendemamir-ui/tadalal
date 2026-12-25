@@ -1,0 +1,14 @@
+{
+  "cli": { "version": ">= 16.0.0", "appVersionSource": "remote" },
+  "build": {
+    "base-client": { "env": { "APP_VARIANT": "client" } },
+    "base-tech": { "env": { "APP_VARIANT": "tech" } },
+    "client-dev": { "extends": "base-client", "developmentClient": true, "distribution": "internal" },
+    "client-preview": { "extends": "base-client", "distribution": "internal", "android": { "buildType": "apk" } },
+    "client-production": { "extends": "base-client", "autoIncrement": true },
+    "tech-dev": { "extends": "base-tech", "developmentClient": true, "distribution": "internal" },
+    "tech-preview": { "extends": "base-tech", "distribution": "internal", "android": { "buildType": "apk" } },
+    "tech-production": { "extends": "base-tech", "autoIncrement": true }
+  },
+  "submit": { "production": {} }
+}
