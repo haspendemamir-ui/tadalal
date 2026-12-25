@@ -1,0 +1,135 @@
+# Builds the Tadalal app (one app: customers + technicians) on GitHub's servers - no Flutter needed on your PC.
+#
+# Setup (GitHub -> your repo -> Settings -> Secrets and variables -> Actions):
+#   Variables tab (BOTH ARE OPTIONAL - leave them empty and the app finds your server by itself on the Wi-Fi network,
+#   and picks the company automatically when there is only one):
+#                   API_BASE       e.g. https://your-site.com   (only if the server has a fixed public address)
+#                   COMPANY_CODE   e.g. my-company              (company code from Admin -> Mobile apps)
+#   Secrets tab (only for signed Google Play builds):
+#                   ANDROID_KEYSTORE_BASE64   base64 of your upload.jks   (see README)
+#                   ANDROID_KEYSTORE_PASSWORD
+#                   ANDROID_KEY_ALIAS
+#                   ANDROID_KEY_PASSWORD
+#
+# It runs automatically on every push. Or manually: repo -> Actions -> "Build apps" -> Run workflow.  Or push a tag:  git tag v1.0.0 && git push --tags
+# Result: Actions run page -> Artifacts (APK for testing, AAB for Google Play).
+# A tag build (v1.0.1) also attaches the APK to a GitHub Release: put that Release link in Owner > company > Mobile apps > Google Play link
+# (or any link) so customers / technicians download updates from one place until the app is on Google Play / App Store.
+name: Build apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      ios:
+        description: "Also build iOS (unsigned, only checks that it compiles)"
+        type: boolean
+        default: false
+  push:
+    branches: ["**"]   # build on every push
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [app]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate the ${{ matrix.variant }} project
+        run: dart tools/make_app.dart ${{ matrix.variant }} --api-base "${{ vars.API_BASE }}" --company "${{ vars.COMPANY_CODE }}"
+
+      - name: Check the code (errors stop the build)
+        working-directory: build_apps/${{ matrix.variant }}
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Signing key (only if the secrets exist)
+        working-directory: build_apps/${{ matrix.variant }}
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > android/upload.jks
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$PWD/android/upload.jks" "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" > android/key.properties
+            echo "release builds will be signed with your key"
+          else
+            echo "no keystore secrets: release builds use the debug key (fine for testing, NOT for Google Play)"
+          fi
+
+      - name: Build
+        working-directory: build_apps/${{ matrix.variant }}
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings || true
+          flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
+          flutter build appbundle --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          retention-days: 1
+          name: tadalal-${{ matrix.variant }}-android
+          path: |
+            build_apps/${{ matrix.variant }}/build/app/outputs/flutter-apk/app-release.apk
+            build_apps/${{ matrix.variant }}/build/app/outputs/bundle/release/app-release.aab
+
+      - name: Publish the APK in GitHub Releases
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build_apps/${{ matrix.variant }}/build/app/outputs/flutter-apk/app-release.apk
+            build_apps/${{ matrix.variant }}/build/app/outputs/bundle/release/app-release.aab
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+
+  ios:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ios }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [app]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: dart tools/make_app.dart ${{ matrix.variant }} --api-base "${{ vars.API_BASE }}" --company "${{ vars.COMPANY_CODE }}"
+      - name: Build iOS (no code signing)
+        working-directory: build_apps/${{ matrix.variant }}
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
+
+      - name: Pack unsigned IPA (must be signed before it can be installed)
+        working-directory: build_apps/${{ matrix.variant }}/build/ios/iphoneos
+        run: |
+          mkdir Payload
+          cp -R Runner.app Payload/
+          zip -qr tadalal-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          retention-days: 1
+          name: ios-unsigned
+          path: build_apps/${{ matrix.variant }}/build/ios/iphoneos/tadalal-unsigned.ipa
